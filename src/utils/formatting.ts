@@ -62,12 +62,13 @@ export function formatMeasurement(m: RenphoMeasurement): string {
     if (m.cardiac_index) text += `- Cardiac Index: ${m.cardiac_index}\n`;
   }
 
-  text += `\n**Source:**\n`;
-  if (m.user_id) text += `- Bound User ID: ${m.user_id}\n`;
-  if (m.scale_user_id) text += `- Scale User ID: ${m.scale_user_id}\n`;
-  if (m.method != null) text += `- Method: ${m.method}\n`;
-  if (m.is_auto != null) text += `- Auto Source Flag: ${m.is_auto}\n`;
-  if (m.is_new != null) text += `- New Flag: ${m.is_new ? "true" : "false"}\n`;
+  if (m.method != null || m.is_auto != null || m.is_new != null) {
+    text += `\n**Source:**\n`;
+    if (m.method != null) text += `- Method: ${m.method}\n`;
+    if (m.is_auto != null) text += `- Auto Source Flag: ${m.is_auto}\n`;
+    if (m.is_new != null)
+      text += `- New Flag: ${m.is_new ? "true" : "false"}\n`;
+  }
 
   return text;
 }
@@ -118,12 +119,12 @@ export function formatMeasurementList(
   }
 
   let text = `**Recent Measurements (${measurements.length})**\n\n`;
-  text += `| Date | Weight | Body Fat | Muscle | BMI | Bound User | Scale User |\n`;
-  text += `|------|--------|----------|--------|-----|------------|------------|\n`;
+  text += `| Date | Weight | Body Fat | Muscle | BMI |\n`;
+  text += `|------|--------|----------|--------|-----|\n`;
 
   for (const m of measurements.slice(0, 20)) {
     const date = formatDate(m.time_stamp).split(",")[0];
-    text += `| ${date} | ${m.weight?.toFixed(1) || "-"} kg | ${m.bodyfat?.toFixed(1) || "-"}% | ${m.muscle?.toFixed(1) || "-"}% | ${m.bmi?.toFixed(1) || "-"} | ${m.user_id || "-"} | ${m.scale_user_id || "-"} |\n`;
+    text += `| ${date} | ${m.weight?.toFixed(1) || "-"} kg | ${m.bodyfat?.toFixed(1) || "-"}% | ${m.muscle?.toFixed(1) || "-"}% | ${m.bmi?.toFixed(1) || "-"} |\n`;
   }
 
   if (measurements.length > 20) {
@@ -153,80 +154,59 @@ export function formatSyncDiagnostics(
   diagnostics: RenphoSyncDiagnostics,
 ): string {
   let text = `**Sync Diagnostics**\n\n`;
-  text += `Current user: ${diagnostics.user.account_name || diagnostics.user.email} (${diagnostics.user.id})\n`;
+  const linkedScaleUsers = new Set(
+    diagnostics.scale_tables.flatMap((table) => table.user_ids),
+  ).size;
+  const reportedScaleRecords = diagnostics.scale_tables.reduce(
+    (total, table) => total + Math.max(table.count || 0, 0),
+    0,
+  );
+  const handledCategoriesWithData = diagnostics.device_categories.filter(
+    (category) => category.handled && category.has_data,
+  ).length;
+  const unhandledCategoriesWithData =
+    diagnostics.unhandled_device_categories_with_data.length;
+  const measurementCount = diagnostics.measurement_devices.reduce(
+    (total, device) => total + device.measurement_count,
+    0,
+  );
+  const latestDeviceTimestamp = diagnostics.measurement_devices.reduce(
+    (latest, device) => Math.max(latest, device.latest_time_stamp),
+    0,
+  );
+
+  text += `Account connection: authenticated\n`;
   text += `Scale tables: ${diagnostics.scale_tables.length}\n`;
-  text += `Family members: ${diagnostics.family_members.length}\n`;
+  text += `Linked scale users: ${linkedScaleUsers}\n`;
+  text += `Reported scale records: ${reportedScaleRecords}\n`;
+  text += `Family profiles: ${diagnostics.family_members.length}\n`;
+  text += `Device categories: ${diagnostics.device_categories.length}\n`;
+  text += `Handled categories with data: ${handledCategoriesWithData}\n`;
+  text += `Unhandled categories with data: ${unhandledCategoriesWithData}\n`;
+  text += `Measurements inspected: ${diagnostics.associated_measurement_count}\n`;
+  text += `Measurements selected for current user: ${diagnostics.visible_measurement_count}\n`;
+  text += `Other or unselected measurements: ${diagnostics.hidden_associated_measurement_count}\n`;
 
   if (diagnostics.latest_measurement_age_hours != null) {
     text += `Visible latest age: ${diagnostics.latest_measurement_age_hours.toFixed(1)} hours\n`;
   }
 
-  text += `\n**Scale Tables**\n`;
-  if (diagnostics.scale_tables.length === 0) {
-    text += `- none discovered\n`;
-  }
-  for (const table of diagnostics.scale_tables) {
-    text += `- ${table.table_name}: ${table.count} records, userIds=[${table.user_ids.join(", ")}]\n`;
-  }
-
-  if (diagnostics.device_categories.length > 0) {
-    text += `\n**Device Data Categories (raw device/count keys)**\n`;
-    for (const category of diagnostics.device_categories) {
-      const status = category.handled ? "handled" : "not handled";
-      const data = category.has_data ? "has data" : "no data";
-      text += `- ${category.category}: ${status}, ${data} — ${category.detail}\n`;
-    }
-  }
-
-  if (diagnostics.unhandled_device_categories_with_data.length > 0) {
-    const names = diagnostics.unhandled_device_categories_with_data.map(
-      (category) => category.category,
-    );
-    text += `\n**⚠ Unhandled device categories with data: ${names.join(", ")}**\n`;
-    text += `This account has device data in categories this server does not read yet. `;
-    text += `If measurements from a newer device (e.g. MorphoScan) are missing, they are likely stored here — `;
-    text += `please include this diagnostics output when reporting the issue.\n`;
-  }
-
   if (diagnostics.measurement_devices.length > 0) {
-    text += `\n**Measurement Devices Seen In This Window**\n`;
-    for (const device of diagnostics.measurement_devices) {
-      const label =
-        [device.scale_name, device.internal_model, device.mac]
-          .filter(Boolean)
-          .join(" / ") || "unknown device";
-      text += `- ${label}: ${device.measurement_count} measurements, latest ${formatDate(device.latest_time_stamp)}\n`;
-    }
+    text += `Measurement device groups: ${diagnostics.measurement_devices.length}\n`;
+    text += `Device-group measurements: ${measurementCount}\n`;
+    text += `Latest device-group timestamp: ${formatDate(latestDeviceTimestamp)}\n`;
   }
 
-  if (diagnostics.family_members.length > 0) {
-    text += `\n**Family Members**\n`;
-    for (const member of diagnostics.family_members) {
-      const name =
-        member.account_name ||
-        [member.first_name, member.last_name].filter(Boolean).join(" ") ||
-        member.email ||
-        member.id;
-      text += `- ${name} (${member.id || "unknown-id"})\n`;
-    }
-  }
-
-  text += `\n**Visible Latest Measurement**\n`;
-  text += diagnostics.visible_latest_measurement
-    ? `${formatMeasurement(diagnostics.visible_latest_measurement)}\n`
-    : "No visible measurement found.\n";
-
-  text += `\n**Latest Associated Measurement Across All Linked Scale Users**\n`;
-  text += diagnostics.latest_associated_measurement
-    ? `${formatMeasurement(diagnostics.latest_associated_measurement)}\n`
-    : "No associated measurements found.\n";
-
-  if (diagnostics.hidden_associated_measurements.length > 0) {
-    text += `\n**Associated Measurements Not Currently Selected For Current User**\n`;
-    for (const measurement of diagnostics.hidden_associated_measurements) {
-      text += `- ${formatDate(measurement.time_stamp)} | ${measurement.weight?.toFixed(1) || "N/A"} kg | bound=${measurement.user_id || "-"} | scale=${measurement.scale_user_id || "-"}\n`;
-    }
-  }
+  text += `Visible latest timestamp: ${
+    diagnostics.visible_latest_measurement
+      ? formatDate(diagnostics.visible_latest_measurement.time_stamp)
+      : "none"
+  }\n`;
+  text += `Latest associated timestamp: ${
+    diagnostics.latest_associated_measurement
+      ? formatDate(diagnostics.latest_associated_measurement.time_stamp)
+      : "none"
+  }\n`;
 
   return text;
 }

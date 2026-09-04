@@ -3,6 +3,7 @@
   "version": "1.2.0",
   "description": "MCP server for Renpho smart scale body composition data",
   "type": "module",
+  "packageManager": "pnpm@11.25.0",
   "main": "dist/index.js",
   "bin": {
     "renpho-mcp-server": "dist/index.js"
@@ -12,25 +13,25 @@
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
     "test": "tsx --test test/**/*.test.ts",
-    "lint": "eslint src/**/*.ts",
-    "format": "prettier --write src/**/*.ts",
-    "inspector": "npx @modelcontextprotocol/inspector dist/index.js"
+    "lint": "eslint src test",
+    "format": "prettier --write src test README.md",
+    "format:check": "prettier --check src test README.md",
+    "inspector": "pnpm dlx @modelcontextprotocol/inspector@2.5.0 dist/index.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.15.1",
-    "dotenv": "^17.2.0",
-    "lru-cache": "^10.4.3",
-    "winston": "^3.17.0",
-    "zod": "^3.25.76"
+    "@modelcontextprotocol/sdk": "1.30.0",
+    "dotenv": "17.4.2",
+    "lru-cache": "11.5.2",
+    "zod": "3.25.76"
   },
   "devDependencies": {
-    "@types/node": "^20.11.24",
-    "@typescript-eslint/eslint-plugin": "^6.19.1",
-    "@typescript-eslint/parser": "^6.19.1",
-    "eslint": "^8.56.0",
-    "prettier": "^3.2.4",
-    "tsx": "^4.7.0",
-    "typescript": "^5.3.3"
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.13.3",
+    "eslint": "10.9.0",
+    "prettier": "3.9.6",
+    "tsx": "4.23.13",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.69.0"
   },
   "keywords": [
     "mcp",
@@ -47,6 +48,6 @@
   "author": "Will Mitchell",
   "license": "MIT",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   }
 }

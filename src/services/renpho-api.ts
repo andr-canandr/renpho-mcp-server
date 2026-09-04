@@ -11,6 +11,10 @@ import {
   RenphoDeviceCategory,
   RenphoMeasurementDevice,
 } from "../types/renpho.js";
+import {
+  DEFAULT_MAX_RESPONSE_BYTES,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+} from "../config.js";
 
 const API_BASE = "https://cloud.renpho.com";
 const ENCRYPTION_SECRET = "ed*wijdi$h6fe3ew";
@@ -151,15 +155,42 @@ interface FamilyMemberResponse {
   lastName?: string;
 }
 
+export interface RenphoApiServiceOptions {
+  requestTimeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+interface BoundedJsonResponse {
+  status: number;
+  json: unknown;
+}
+
+export class RenphoApiError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RenphoApiError";
+  }
+}
+
 export class RenphoApiService {
   private email: string;
   private password: string;
   private sessionCache: CachedSession | null = null;
   private measurementCache: LRUCache<string, RenphoMeasurement[]>;
+  private requestTimeoutMs: number;
+  private maxResponseBytes: number;
 
-  constructor(email: string, password: string) {
+  constructor(
+    email: string,
+    password: string,
+    options: RenphoApiServiceOptions = {},
+  ) {
     this.email = email;
     this.password = password;
+    this.requestTimeoutMs =
+      options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.maxResponseBytes =
+      options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
     this.measurementCache = new LRUCache<string, RenphoMeasurement[]>({
       max: 100,
       ttl: 5 * 60 * 1000, // 5 minutes
@@ -227,59 +258,133 @@ export class RenphoApiService {
     this.measurementCache.clear();
   }
 
+  private requestError(path: string, detail: string): RenphoApiError {
+    return new RenphoApiError(`Renpho request failed for ${path}: ${detail}`);
+  }
+
+  private async postJson(
+    path: string,
+    headers: Record<string, string>,
+    body: string,
+  ): Promise<BoundedJsonResponse> {
+    const abortController = new AbortController();
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, this.requestTimeoutMs);
+
+    try {
+      const response = await fetch(`${API_BASE}/${path}`, {
+        method: "POST",
+        headers,
+        body,
+        signal: abortController.signal,
+      });
+
+      const contentLength = response.headers.get("content-length");
+      if (contentLength !== null) {
+        const declaredBytes = Number(contentLength);
+        if (
+          Number.isFinite(declaredBytes) &&
+          declaredBytes > this.maxResponseBytes
+        ) {
+          abortController.abort();
+          throw this.requestError(path, "response exceeded size limit");
+        }
+      }
+
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      const reader = response.body?.getReader();
+
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+
+          totalBytes += value.byteLength;
+          if (totalBytes > this.maxResponseBytes) {
+            abortController.abort();
+            await reader.cancel().catch(() => undefined);
+            throw this.requestError(path, "response exceeded size limit");
+          }
+          chunks.push(value);
+        }
+      }
+
+      const text = Buffer.concat(chunks, totalBytes).toString("utf8");
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw this.requestError(
+          path,
+          `invalid JSON response (HTTP ${response.status})`,
+        );
+      }
+
+      return { status: response.status, json };
+    } catch (error) {
+      if (timedOut) {
+        throw this.requestError(path, "request timed out");
+      }
+      if (error instanceof RenphoApiError) throw error;
+      throw this.requestError(path, "network request failed");
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   private async postEncryptedRaw(
     path: string,
     session: CachedSession,
     requestBody: Record<string, unknown> | null,
     emptyBody: boolean = false,
   ): Promise<string> {
-    let response: Response;
+    const response = await this.postJson(
+      path,
+      {
+        "Content-Type": "application/json",
+        token: session.token,
+        userId: session.userId,
+        appVersion: "7.0.0",
+        platform: "android",
+      },
+      JSON.stringify({
+        encryptData: emptyBody
+          ? this.encryptEmptyBytes()
+          : this.encryptAES(JSON.stringify(requestBody ?? {})),
+      }),
+    );
+    const responseJson =
+      response.json !== null && typeof response.json === "object"
+        ? (response.json as { code?: unknown; data?: unknown })
+        : {};
+    const code =
+      typeof responseJson?.code === "number" ? responseJson.code : undefined;
+
+    if (response.status < 200 || response.status >= 300 || code !== 101) {
+      const codeDetail = code !== undefined ? `, code=${code}` : "";
+      throw this.requestError(path, `HTTP ${response.status}${codeDetail}`);
+    }
+
+    if (typeof responseJson.data !== "string" || !responseJson.data) {
+      throw this.requestError(
+        path,
+        `invalid response data (HTTP ${response.status})`,
+      );
+    }
+
     try {
-      response = await fetch(`${API_BASE}/${path}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          token: session.token,
-          userId: session.userId,
-          appVersion: "7.0.0",
-          platform: "android",
-        },
-        body: JSON.stringify({
-          encryptData: emptyBody
-            ? this.encryptEmptyBytes()
-            : this.encryptAES(JSON.stringify(requestBody ?? {})),
-        }),
-      });
-    } catch (networkError) {
-      throw new Error(
-        `Network error calling ${path}: ${(networkError as Error).message}`,
+      return this.decryptAES(responseJson.data);
+    } catch {
+      throw this.requestError(
+        path,
+        `invalid encrypted response (HTTP ${response.status})`,
       );
     }
-
-    let responseJson: { code: number; msg?: string; data?: string };
-    try {
-      responseJson = (await response.json()) as {
-        code: number;
-        msg?: string;
-        data?: string;
-      };
-    } catch (parseError) {
-      throw new Error(
-        `Failed to parse API response from ${path}: ${(parseError as Error).message}, status: ${response.status}`,
-      );
-    }
-
-    if (responseJson.code !== 101) {
-      throw new Error(
-        `API call failed for ${path}: code=${responseJson.code}, msg=${responseJson.msg}, full=${JSON.stringify(responseJson)}`,
-      );
-    }
-
-    if (!responseJson.data) {
-      throw new Error(`API call failed for ${path}: No data in response`);
-    }
-
-    return this.decryptAES(responseJson.data);
   }
 
   private async postEncrypted<T>(
@@ -294,7 +399,11 @@ export class RenphoApiService {
       requestBody,
       emptyBody,
     );
-    return JSON.parse(rawResponse) as T;
+    try {
+      return JSON.parse(rawResponse) as T;
+    } catch {
+      throw this.requestError(path, "invalid decrypted JSON response");
+    }
   }
 
   private async authenticate(): Promise<CachedSession> {
@@ -316,30 +425,61 @@ export class RenphoApiService {
       bindingList: { deviceTypes: ["2"] },
     };
 
-    const loginResponse = await fetch(
-      `${API_BASE}/renpho-aggregation/user/login`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          encryptData: this.encryptAES(JSON.stringify(loginData)),
-        }),
-      },
+    const loginPath = "renpho-aggregation/user/login";
+    const loginResponse = await this.postJson(
+      loginPath,
+      { "Content-Type": "application/json" },
+      JSON.stringify({
+        encryptData: this.encryptAES(JSON.stringify(loginData)),
+      }),
     );
+    const loginJson =
+      loginResponse.json !== null && typeof loginResponse.json === "object"
+        ? (loginResponse.json as { code?: unknown; data?: unknown })
+        : {};
+    const code =
+      typeof loginJson?.code === "number" ? loginJson.code : undefined;
 
-    const loginJson = (await loginResponse.json()) as {
-      code: number;
-      msg: string;
-      data: string;
-    };
-
-    if (loginJson.code !== 101) {
-      throw new Error(`Authentication failed: ${loginJson.msg}`);
+    if (
+      loginResponse.status < 200 ||
+      loginResponse.status >= 300 ||
+      code !== 101
+    ) {
+      const codeDetail = code !== undefined ? `, code=${code}` : "";
+      throw this.requestError(
+        loginPath,
+        `HTTP ${loginResponse.status}${codeDetail}`,
+      );
     }
 
-    const rawLoginData = this.decryptAES(loginJson.data);
-    const userData = JSON.parse(rawLoginData) as { login: Record<string, any> };
+    if (typeof loginJson.data !== "string" || !loginJson.data) {
+      throw this.requestError(
+        loginPath,
+        `invalid response data (HTTP ${loginResponse.status})`,
+      );
+    }
+
+    let rawLoginData: string;
+    let userData: { login?: Record<string, any> };
+    try {
+      rawLoginData = this.decryptAES(loginJson.data);
+      userData = JSON.parse(rawLoginData) as {
+        login?: Record<string, any>;
+      };
+    } catch {
+      throw this.requestError(
+        loginPath,
+        `invalid encrypted response (HTTP ${loginResponse.status})`,
+      );
+    }
+
     const login = userData.login;
+    if (!login || typeof login.token !== "string" || login.id == null) {
+      throw this.requestError(
+        loginPath,
+        `invalid response data (HTTP ${loginResponse.status})`,
+      );
+    }
 
     // Extract user ID as string to preserve precision for large integers
     const userId =
@@ -372,13 +512,30 @@ export class RenphoApiService {
       expires_at: Date.now() + 50 * 60 * 1000,
     };
 
+    const deviceCountPath = "renpho-aggregation/device/count";
     const rawDeviceData = await this.postEncryptedRaw(
-      "renpho-aggregation/device/count",
+      deviceCountPath,
       temporarySession,
       null,
       true,
     );
-    const deviceData = JSON.parse(rawDeviceData) as DeviceInfo;
+    let deviceData: DeviceInfo;
+    try {
+      const parsedDeviceData = JSON.parse(rawDeviceData) as unknown;
+      if (
+        parsedDeviceData === null ||
+        typeof parsedDeviceData !== "object" ||
+        Array.isArray(parsedDeviceData)
+      ) {
+        throw new Error();
+      }
+      deviceData = parsedDeviceData as DeviceInfo;
+    } catch {
+      throw this.requestError(
+        deviceCountPath,
+        "invalid decrypted JSON response",
+      );
+    }
     const extractedUserIdGroups =
       this.extractUserIdGroupsAsStrings(rawDeviceData);
 
@@ -472,7 +629,17 @@ export class RenphoApiService {
       },
     );
 
-    const parsed = JSON.parse(rawResponse) as Array<Record<string, any>>;
+    let parsed: Array<Record<string, any>>;
+    try {
+      const parsedResponse = JSON.parse(rawResponse) as unknown;
+      if (!Array.isArray(parsedResponse)) throw new Error();
+      parsed = parsedResponse as Array<Record<string, any>>;
+    } catch {
+      throw this.requestError(
+        "RenphoHealth/scale/queryAllMeasureDataList",
+        "invalid decrypted JSON response",
+      );
+    }
     const ids = this.extractIdsAsStrings(rawResponse, "id");
     const boundUserIds = this.extractIdsAsStrings(rawResponse, "bUserId");
     const scaleUserIds = this.extractIdsAsStrings(rawResponse, "subUserId");
@@ -625,8 +792,12 @@ export class RenphoApiService {
       );
     }
 
-    return measurements.filter(
-      (measurement) => measurement.scale_user_id === session.scaleUserIds[0],
+    if (session.scaleUserIds.length === 0) {
+      return [];
+    }
+
+    throw new RenphoApiError(
+      "Measurements cannot be selected safely: multiple scale users are linked and none is bound to the current user",
     );
   }
 
@@ -680,7 +851,7 @@ export class RenphoApiService {
     const session = await this.authenticate();
 
     if (session.scaleTables.length === 0) {
-      throw new Error(
+      throw new RenphoApiError(
         "No scale devices found. Run get_sync_diagnostics to inspect the raw device categories reported for this account.",
       );
     }
@@ -841,12 +1012,10 @@ export class RenphoApiService {
     );
     const visibleLatestMeasurement = visibleMeasurements[0] || null;
     const latestAssociatedMeasurement = associatedMeasurements[0] || null;
-    const hiddenAssociatedMeasurements = associatedMeasurements
-      .filter(
-        (measurement) =>
-          !visibleMeasurements.some((visible) => visible.id === measurement.id),
-      )
-      .slice(0, 5);
+    const hiddenAssociatedMeasurements = associatedMeasurements.filter(
+      (measurement) =>
+        !visibleMeasurements.some((visible) => visible.id === measurement.id),
+    );
 
     const latestMeasurementAgeHours = visibleLatestMeasurement
       ? (Date.now() / 1000 - visibleLatestMeasurement.time_stamp) / 3600
@@ -866,6 +1035,9 @@ export class RenphoApiService {
       visible_latest_measurement: visibleLatestMeasurement,
       latest_associated_measurement: latestAssociatedMeasurement,
       hidden_associated_measurements: hiddenAssociatedMeasurements,
+      associated_measurement_count: associatedMeasurements.length,
+      visible_measurement_count: visibleMeasurements.length,
+      hidden_associated_measurement_count: hiddenAssociatedMeasurements.length,
       latest_measurement_age_hours: latestMeasurementAgeHours,
     };
   }

@@ -141,5 +141,8 @@ export interface RenphoSyncDiagnostics {
   visible_latest_measurement: RenphoMeasurement | null;
   latest_associated_measurement: RenphoMeasurement | null;
   hidden_associated_measurements: RenphoMeasurement[];
+  associated_measurement_count: number;
+  visible_measurement_count: number;
+  hidden_associated_measurement_count: number;
   latest_measurement_age_hours?: number;
 }
