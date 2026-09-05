@@ -28,6 +28,26 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
+### Container Image
+
+Validated `main` commits are published to GHCR for `linux/amd64` using the full
+Git commit as the tag. No floating `latest` tag is published:
+
+```bash
+docker pull ghcr.io/andr-canandr/renpho-mcp-server:<full-commit-sha>
+```
+
+Production deployments should resolve that tag once and pin the resulting
+image digest:
+
+```bash
+docker pull ghcr.io/andr-canandr/renpho-mcp-server@sha256:<image-digest>
+```
+
+The image runs the stdio MCP server as a non-root user. Mount credential files
+read-only and set `RENPHO_EMAIL_FILE` and `RENPHO_PASSWORD_FILE`; do not bake
+credentials or a `.env` file into an image.
+
 ## Configuration
 
 Create a `.env` file (or set environment variables):

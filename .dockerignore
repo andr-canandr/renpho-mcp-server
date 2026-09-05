@@ -1,0 +1,9 @@
+.git
+.github
+.env
+.env.*
+dist
+node_modules
+test
+*.log
+coverage
