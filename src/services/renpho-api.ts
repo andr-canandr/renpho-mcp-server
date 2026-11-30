@@ -428,7 +428,12 @@ export class RenphoApiService {
     const loginPath = "renpho-aggregation/user/login";
     const loginResponse = await this.postJson(
       loginPath,
-      { "Content-Type": "application/json" },
+      {
+        "Content-Type": "application/json",
+        // Select the gateway key matching ENCRYPTION_SECRET.
+        appVersion: "7.0.0",
+        platform: "android",
+      },
       JSON.stringify({
         encryptData: this.encryptAES(JSON.stringify(loginData)),
       }),

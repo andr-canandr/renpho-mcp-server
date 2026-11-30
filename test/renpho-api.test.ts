@@ -358,6 +358,84 @@ test("getMeasurements fails with a diagnostics pointer when no scale tables exis
   );
 });
 
+test("login sends the legacy-key app version and platform used by authenticated requests", async () => {
+  const originalFetch = globalThis.fetch;
+  const service = createService() as any;
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    requests.push({ url, init });
+    let data: unknown;
+    if (url === "https://cloud.renpho.com/renpho-aggregation/user/login") {
+      data = { login: { id: 1, token: "token", email: "test@example.com" } };
+    } else if (
+      url === "https://cloud.renpho.com/renpho-aggregation/device/count"
+    ) {
+      data = { scale: [] };
+    } else {
+      throw new Error("Unexpected test request");
+    }
+    return new Response(
+      JSON.stringify({
+        code: 101,
+        data: service.encryptAES(JSON.stringify(data)),
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const user = await service.getCurrentUser();
+    assert.equal(user.id, "1");
+    assert.equal(requests.length, 2);
+    const loginHeaders = new Headers(requests[0].init?.headers);
+    const deviceHeaders = new Headers(requests[1].init?.headers);
+    assert.equal(loginHeaders.get("content-type"), "application/json");
+    assert.equal(loginHeaders.get("appVersion"), "7.0.0");
+    assert.equal(loginHeaders.get("platform"), "android");
+    assert.equal(
+      loginHeaders.get("appVersion"),
+      deviceHeaders.get("appVersion"),
+    );
+    assert.equal(loginHeaders.get("platform"), deviceHeaders.get("platform"));
+    assert.equal(loginHeaders.has("token"), false);
+    assert.equal(loginHeaders.has("userId"), false);
+    const loginBody = JSON.parse(String(requests[0].init?.body));
+    const payload = JSON.parse(service.decryptAES(loginBody.encryptData));
+    assert.equal(payload.login.appRevision, loginHeaders.get("appVersion"));
+    assert.equal(payload.login.platform, loginHeaders.get("platform"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("login decryption errors expose only the status and code without retrying", async () => {
+  const originalFetch = globalThis.fetch;
+  const responseSentinel = "PRIVATE_LOGIN_RESPONSE_SENTINEL";
+  const service = createService();
+  let requests = 0;
+
+  globalThis.fetch = (async () => {
+    requests += 1;
+    return new Response(JSON.stringify({ code: -114, msg: responseSentinel }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(() => service.getCurrentUser(), {
+      name: "RenphoApiError",
+      message:
+        "Renpho request failed for renpho-aggregation/user/login: HTTP 200, code=-114",
+    });
+    assert.equal(requests, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("Renpho requests abort and return a sanitized error on timeout", async () => {
   const originalFetch = globalThis.fetch;
   let requestSignal: AbortSignal | undefined;
