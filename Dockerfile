@@ -16,10 +16,10 @@ RUN pnpm build && pnpm prune --prod
 FROM alpine:3.24@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
 
 RUN apk add --no-cache \
-      ca-certificates=20260611-r0 \
-      libcrypto3=3.5.8-r0 \
+      ca-certificates=20261020-r0 \
+      libcrypto3=3.5.9-r1 \
       libgcc=15.2.0-r5 \
-      libssl3=3.5.8-r0 \
+      libssl3=3.5.9-r1 \
       libstdc++=15.2.0-r5 \
     && addgroup -g 1000 -S node \
     && adduser -u 1000 -S -G node -h /home/node -s /sbin/nologin node
